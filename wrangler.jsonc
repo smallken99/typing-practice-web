@@ -22,5 +22,11 @@
 			"binding": "TYPING_BUCKET",
 			"bucket_name": "typing-practice-uploads"
 		}
+	],
+	"routes": [
+		{
+			"pattern": "type.smallken.site/*",
+			"zone_name": "smallken.site"
+		}
 	]
 }
