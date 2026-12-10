@@ -1,11 +1,18 @@
-# 忽略 questions.json
-questions.json
-
-# 忽略 uploads 目錄及其內容
-uploads/
-
-# 其他常見忽略規則（可選）
-*.pyc
-__pycache__/
-venv/
+# Cloudflare Workers / Python Workers
+node_modules/
+.wrangler/
 .venv/
+.venv-workers/
+python_modules/
+__pycache__/
+*.py[cod]
+
+.dev.vars*
+!.dev.vars.example
+.env*
+!.env.example
+
+# 舊版遺留或本機資料檔
+questions.json
+uploads/
+venv/

@@ -86,7 +86,11 @@
         <div id="management_content" class="tab-content">
             <div class="mb-6">
                 <h2 class="text-xl mb-2">題目管理</h2>
-                <div class="flex gap-2 mb-4">
+                <div class="mb-3">
+                    <label for="admin_passcode" class="block mb-1 text-sm text-gray-300">管理密碼（上傳與刪除題庫時需驗證）：</label>
+                    <input type="password" id="admin_passcode" placeholder="請輸入管理密碼" class="p-2 bg-gray-800 text-gray-200 border border-gray-600 rounded w-64">
+                </div>
+                <div class="flex flex-wrap gap-2 mb-4">
                     <input type="text" id="question_set_name" placeholder="題目集名稱（選填）" class="p-2 bg-gray-800 text-gray-200 border border-gray-600 rounded w-48">
                     <input type="file" id="file_input" accept=".txt" class="p-2 bg-gray-800 text-gray-200 border border-gray-600 rounded">
                     <button id="upload_button" onclick="uploadFile()" class="p-2 bg-gray-500 text-white rounded hover:bg-gray-600">上傳題目</button>
@@ -111,6 +115,87 @@
         let totalTime = 0;
         let totalChars = 0;
         let timer = null;
+
+        // 倉頡碼表快取（優先前端查表，尚未載入完成時自動退回 /get_cangjie）
+        const CANGJIE_ROOTS = {
+            a: '日', b: '月', c: '金', d: '木', e: '水',
+            f: '火', g: '土', h: '竹', i: '戈', j: '十',
+            k: '大', l: '中', m: '一', n: '弓', o: '人',
+            p: '心', q: '手', r: '口', s: '尸', t: '廿',
+            u: '山', v: '女', w: '田', x: '難', y: '卜',
+            z: '重'
+        };
+        const cangjieMap = new Map();
+        let cangjieLoaded = false;
+
+        async function loadCangjieDict() {
+            try {
+                const resp = await fetch('/static/dime_cangjie.txt');
+                if (!resp.ok) return;
+                const text = await resp.text();
+                for (const rawLine of text.split('\n')) {
+                    const line = rawLine.trim();
+                    if (!line || line.startsWith('#')) continue;
+                    const parts = line.split(/\s+/);
+                    if (parts.length >= 2) {
+                        cangjieMap.set(parts[1], parts[0]);
+                    }
+                }
+                cangjieLoaded = true;
+            } catch (err) {
+                console.warn('載入靜態倉頡碼表失敗，將改用後端 /get_cangjie 查詢:', err);
+            }
+        }
+
+        function convertToCangjieRoots(code) {
+            return Array.from(code)
+                .map(c => CANGJIE_ROOTS[c.toLowerCase()] || c)
+                .join('');
+        }
+
+        async function lookupCangjie(char) {
+            if (cangjieLoaded) {
+                const englishCode = cangjieMap.get(char);
+                return {
+                    char,
+                    cangjie: englishCode ? convertToCangjieRoots(englishCode) : '未知的倉頡碼'
+                };
+            }
+            const response = await fetch('/get_cangjie', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ char })
+            });
+            return response.json();
+        }
+
+        // 管理密碼存取（保存在目前分頁 sessionStorage）
+        const PASSCODE_STORAGE_KEY = 'typing_admin_passcode';
+        const passcodeInput = document.getElementById('admin_passcode');
+        const savedPasscode = sessionStorage.getItem(PASSCODE_STORAGE_KEY);
+        if (savedPasscode) {
+            passcodeInput.value = savedPasscode;
+        }
+        passcodeInput.addEventListener('input', function() {
+            sessionStorage.setItem(PASSCODE_STORAGE_KEY, this.value);
+        });
+
+        function getAdminPasscode(promptText) {
+            let passcode = passcodeInput.value.trim();
+            if (!passcode) {
+                const entered = window.prompt(promptText);
+                if (!entered || !entered.trim()) return null;
+                passcode = entered.trim();
+                passcodeInput.value = passcode;
+                sessionStorage.setItem(PASSCODE_STORAGE_KEY, passcode);
+            }
+            return passcode;
+        }
+
+        function clearAdminPasscode() {
+            passcodeInput.value = '';
+            sessionStorage.removeItem(PASSCODE_STORAGE_KEY);
+        }
 
         // 語言表
         const languageText = {
@@ -137,7 +222,8 @@
                 question_set_label: "選擇題目集：",
                 delete_confirm: "確定要刪除「{name}」嗎？",
                 delete_success: "題目「{name}」已刪除",
-                delete_error: "刪除失敗：{error}"
+                delete_error: "刪除失敗：{error}",
+                passcode_prompt: "請輸入管理密碼以繼續操作："
             },
             english: {
                 page_title: "Typing Practice",
@@ -162,7 +248,8 @@
                 question_set_label: "Select Question Set:",
                 delete_confirm: "Are you sure you want to delete \"{name}\"?",
                 delete_success: "Question set \"{name}\" deleted",
-                delete_error: "Deletion failed: {error}"
+                delete_error: "Deletion failed: {error}",
+                passcode_prompt: "Enter admin passcode to continue:"
             }
         };
 
@@ -183,7 +270,7 @@
                 managementTab.classList.add('active');
                 practiceContent.classList.remove('active');
                 managementContent.classList.add('active');
-                refreshQuestionList(); // 開啟題目管理時刷新列表
+                refreshQuestionList();
             }
         }
 
@@ -206,7 +293,7 @@
             document.getElementById('question_set_select').previousElementSibling.textContent = texts.question_set_label;
             updateCangjieLabel(language);
             if (document.getElementById('management_content').classList.contains('active')) {
-                refreshQuestionList(); // 如果在題目管理標籤，更新列表
+                refreshQuestionList();
             }
         }
 
@@ -228,15 +315,22 @@
                         questionSelect.appendChild(option);
                     });
                     
-                    // 更新題目列表
+                    // 更新題目列表（使用 DOM textContent 防止 XSS）
                     questionList.innerHTML = '';
                     data.questions.forEach(q => {
                         const div = document.createElement('div');
                         div.className = 'flex justify-between items-center p-2 bg-gray-700 rounded mb-1';
-                        div.innerHTML = `
-                            <span>${q.name} (${q.total_chars} ${language === 'chinese' ? '字' : 'chars'}, 上傳於 ${new Date(q.uploaded_at).toLocaleString()})</span>
-                            <button onclick="deleteQuestionSet('${q.id}', '${q.name.replace(/'/g, "\\'")}')" class="p-1 bg-red-600 text-white rounded hover:bg-red-700">刪除</button>
-                        `;
+
+                        const span = document.createElement('span');
+                        span.textContent = `${q.name} (${q.total_chars} ${language === 'chinese' ? '字' : 'chars'}, 上傳於 ${new Date(q.uploaded_at).toLocaleString()})`;
+
+                        const delBtn = document.createElement('button');
+                        delBtn.className = 'p-1 bg-red-600 text-white rounded hover:bg-red-700';
+                        delBtn.textContent = '刪除';
+                        delBtn.addEventListener('click', () => deleteQuestionSet(q.id, q.name));
+
+                        div.appendChild(span);
+                        div.appendChild(delBtn);
                         questionList.appendChild(div);
                     });
                 })
@@ -257,6 +351,9 @@
                 return;
             }
 
+            const passcode = getAdminPasscode(languageText[language].passcode_prompt);
+            if (!passcode) return;
+
             const formData = new FormData();
             formData.append('file', file);
             if (nameInput.value.trim()) {
@@ -265,10 +362,12 @@
 
             fetch('/upload_file', {
                 method: 'POST',
+                headers: { 'X-Admin-Passcode': passcode },
                 body: formData
             })
             .then(response => {
                 if (!response.ok) {
+                    if (response.status === 401) clearAdminPasscode();
                     return response.json().then(err => { throw new Error(err.error); });
                 }
                 return response.json();
@@ -283,8 +382,8 @@
                 refreshQuestionList();
                 nameInput.value = '';
                 fileInput.value = '';
-                document.getElementById('question_set_select').value = data.id; // 選擇剛上傳的題目集
-                switchTab('practice'); // 切換到練習標籤
+                document.getElementById('question_set_select').value = data.id;
+                switchTab('practice');
             })
             .catch(error => {
                 alert(`Upload failed: ${error.message}`);
@@ -317,7 +416,7 @@
                     document.getElementById('status_label').textContent = 
                         languageText[language].upload_message.replace('{total_chars}', data.total_chars);
                     updateCangjieLabel(language);
-                    switchTab('practice'); // 切換到練習標籤
+                    switchTab('practice');
                 })
                 .catch(error => {
                     alert(`Load failed: ${error.message}`);
@@ -331,16 +430,21 @@
                 return;
             }
 
+            const passcode = getAdminPasscode(languageText[language].passcode_prompt);
+            if (!passcode) return;
+
             fetch(`/delete_questions/${id}`, {
-                method: 'DELETE'
+                method: 'DELETE',
+                headers: { 'X-Admin-Passcode': passcode }
             })
             .then(response => {
                 if (!response.ok) {
+                    if (response.status === 401) clearAdminPasscode();
                     return response.json().then(err => { throw new Error(err.error); });
                 }
                 return response.json();
             })
-            .then(data => {
+            .then(() => {
                 alert(languageText[language].delete_success.replace('{name}', name));
                 refreshQuestionList();
                 if (questions.length && document.getElementById('question_set_select').value === id) {
@@ -355,31 +459,25 @@
             });
         }
 
-        // 以下為原始 JavaScript 程式碼，僅更新必要部分
-        document.getElementById('sample_text').addEventListener('click', function(e) {
+        document.getElementById('sample_text').addEventListener('click', function() {
             const selection = window.getSelection();
             const language = document.getElementById('language_select').value;
             if (language !== 'chinese') return;
-            if (selection.rangeCount > 0) {
+            if (selection.rangeCount > 0 && questions[currentQuestionIndex]) {
                 const range = selection.getRangeAt(0);
                 const text = questions[currentQuestionIndex];
                 const cursorPos = range.startOffset;
                 if (cursorPos >= 0 && cursorPos < text.length) {
                     const char = text[cursorPos];
-                    fetch('/get_cangjie', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ char: char })
-                    })
-                    .then(response => response.json())
-                    .then(data => {
-                        document.getElementById('cangjie_label').textContent = 
-                            `${languageText[language].cangjie_initial.split(':')[0]}: ${data.char} - ${data.cangjie}`;
-                    })
-                    .catch(error => {
-                        document.getElementById('cangjie_label').textContent = 
-                            `${languageText[language].cangjie_initial.split(':')[0]}: 查詢失敗 (${error.message})`;
-                    });
+                    lookupCangjie(char)
+                        .then(data => {
+                            document.getElementById('cangjie_label').textContent = 
+                                `${languageText[language].cangjie_initial.split(':')[0]}: ${data.char} - ${data.cangjie}`;
+                        })
+                        .catch(error => {
+                            document.getElementById('cangjie_label').textContent = 
+                                `${languageText[language].cangjie_initial.split(':')[0]}: 查詢失敗 (${error.message})`;
+                        });
                 }
             }
         });
@@ -403,13 +501,17 @@
             })
             .then(response => response.json())
             .then(data => {
+                if (data.error) {
+                    alert(data.error);
+                    return;
+                }
                 questions = data.questions;
                 currentQuestionIndex = 0;
                 document.getElementById('sample_text').textContent = questions[0];
                 document.getElementById('status_label').textContent = 
                     languageText[language].generate_message.replace('{total_chars}', data.total_chars);
                 updateCangjieLabel(language);
-                document.getElementById('question_set_select').value = ''; // 清空選擇
+                document.getElementById('question_set_select').value = '';
             });
         }
 
@@ -492,20 +594,15 @@
             const language = document.getElementById('language_select').value;
             if (language === 'chinese' && nextPos < currentQuestion.length) {
                 const nextChar = currentQuestion[nextPos];
-                fetch('/get_cangjie', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ char: nextChar })
-                })
-                .then(response => response.json())
-                .then(data => {
-                    document.getElementById('cangjie_label').textContent = 
-                        `倉頡碼: ${data.char} - ${data.cangjie}`;
-                })
-                .catch(error => {
-                    document.getElementById('cangjie_label').textContent = 
-                        `倉頡碼: 查詢失敗 (${error.message})`;
-                });
+                lookupCangjie(nextChar)
+                    .then(data => {
+                        document.getElementById('cangjie_label').textContent = 
+                            `倉頡碼: ${data.char} - ${data.cangjie}`;
+                    })
+                    .catch(error => {
+                        document.getElementById('cangjie_label').textContent = 
+                            `倉頡碼: 查詢失敗 (${error.message})`;
+                    });
             } else if (nextPos >= currentQuestion.length) {
                 document.getElementById('cangjie_label').textContent = language === 'chinese' ? "當前題目已完成" : "Current question completed";
             } else {
@@ -571,30 +668,26 @@
             }
         }
 
-        // 初始設置語言為中文並載入題目列表
         document.getElementById('language_select').addEventListener('change', function() {
             updateInterfaceLanguage(this.value);
         });
 
-        
-        // Add keyboard shortcut Ctrl + A to trigger startPractice()
         document.addEventListener('keydown', function(event) {
             if (event.ctrlKey && event.key === 'a') {
-                event.preventDefault(); // Prevent default Ctrl+A behavior (e.g., selecting all text)
+                event.preventDefault();
                 startPractice();
             }
         });
 
-        // Add keyboard shortcut Ctrl + A to trigger stopPractice()
-                document.addEventListener('keydown', function(event) {
+        document.addEventListener('keydown', function(event) {
             if (event.ctrlKey && event.key === 's') {
-                event.preventDefault(); // Prevent default Ctrl+S behavior (e.g., selecting all text)
+                event.preventDefault();
                 stopPractice();
             }
         });
 
-
         updateInterfaceLanguage('chinese');
+        loadCangjieDict();
 
         window.onload = function() {
             const sampleText = document.getElementById('sample_text');

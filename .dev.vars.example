@@ -1,0 +1,2 @@
+# Copy to .dev.vars for local pywrangler dev testing
+ADMIN_PASSCODE=change-me-in-production
